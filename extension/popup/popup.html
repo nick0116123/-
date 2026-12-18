@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>台南羽球臨打同步助手</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <header class="header">
+    <div class="brand">
+      <div class="brand-mark" aria-hidden="true">🏸</div>
+      <div>
+        <h1>台南羽球臨打同步助手</h1>
+        <p class="subtitle" id="lastSyncText">尚未同步</p>
+      </div>
+    </div>
+    <a class="icon-link" id="openPwaLink" href="#" target="_blank" rel="noopener" title="開啟手機版網頁">↗ 查球頁</a>
+  </header>
+
+  <nav class="tabs" role="tablist">
+    <button class="tab active" data-tab="capture" role="tab" aria-selected="true">1. 抓取</button>
+    <button class="tab" data-tab="preview" role="tab" aria-selected="false">
+      2. 預覽 <span class="tab-badge hidden" id="previewCountBadge">0</span>
+    </button>
+    <button class="tab" data-tab="settings" role="tab" aria-selected="false">3. 設定</button>
+  </nav>
+
+  <main class="content">
+    <!-- Tab 1: 抓取 -->
+    <section class="panel active" id="panel-capture">
+      <div class="status-card" id="tabStatusCard">
+        <div class="status-dot" id="tabStatusDot"></div>
+        <div class="status-info">
+          <div class="status-title" id="tabStatusTitle">正在偵測目前分頁...</div>
+          <div class="status-desc" id="tabStatusDesc">請先開啟 Facebook 台南羽球臨打社團頁面</div>
+        </div>
+      </div>
+
+      <div class="control-row">
+        <label class="field inline-field">
+          <span>抓取上限（篇）</span>
+          <input type="number" id="maxPostsInput" min="5" max="150" value="40" />
+        </label>
+        <label class="checkbox-field">
+          <input type="checkbox" id="stopOnKnownInput" checked />
+          <span>遇到已同步舊文自動停</span>
+        </label>
+      </div>
+
+      <div class="action-group">
+        <button class="btn primary" id="startScrapeBtn" disabled>開始抓取社團貼文</button>
+        <button class="btn danger hidden" id="stopScrapeBtn">停止並解析已收集貼文</button>
+      </div>
+
+      <div class="progress-box hidden" id="progressBox">
+        <div class="progress-track">
+          <div class="progress-fill" id="progressFill"></div>
+        </div>
+        <p class="progress-text" id="progressText">準備開始...</p>
+      </div>
+
+      <div class="notice hidden" id="captureNotice"></div>
+
+      <details class="manual-box">
+        <summary>手動貼上貼文測試／單篇補錄</summary>
+        <div class="manual-body">
+          <textarea id="manualPostText" rows="5" placeholder="直接貼上 FB 臨打貼文文字（多篇可用 --- 分隔），即可測試解析並送往預覽清單..."></textarea>
+          <input type="url" id="manualPostUrl" placeholder="貼文連結（選填）" />
+          <button class="btn secondary" id="parseManualBtn">解析貼上內容</button>
+        </div>
+      </details>
+    </section>
+
+    <!-- Tab 2: 預覽與同步 -->
+    <section class="panel" id="panel-preview">
+      <div class="empty-state" id="previewEmpty">
+        尚未有解析結果。請先在「1. 抓取」擷取社團貼文或手動貼上測試。
+      </div>
+
+      <div id="previewContent" class="hidden">
+        <div class="summary-grid" id="summaryGrid">
+          <div class="stat-pill"><strong id="statAdded">0</strong><span>新增場次</span></div>
+          <div class="stat-pill"><strong id="statUpdated">0</strong><span>覆寫更新</span></div>
+          <div class="stat-pill"><strong id="statPruned">0</strong><span>過期清理</span></div>
+          <div class="stat-pill"><strong id="statSkipped">0</strong><span>略過雜訊</span></div>
+        </div>
+
+        <div class="notice warning hidden" id="previewWarning"></div>
+
+        <div class="preview-toolbar">
+          <label class="checkbox-field small">
+            <input type="checkbox" id="toggleAllSessions" checked />
+            <span>全選 (<span id="selectedCount">0</span>/<span id="totalParsedCount">0</span>)</span>
+          </label>
+          <button class="btn primary compact" id="pushGithubBtn">確認推送至 GitHub</button>
+        </div>
+
+        <div class="session-list" id="previewSessionList"></div>
+
+        <details class="skipped-box hidden" id="skippedBox">
+          <summary>檢視已自動過濾的疑似非臨打貼文（<span id="skippedListCount">0</span>）</summary>
+          <div class="skipped-list" id="skippedList"></div>
+        </details>
+      </div>
+
+      <div class="notice hidden" id="pushNotice"></div>
+    </section>
+
+    <!-- Tab 3: 設定 -->
+    <section class="panel" id="panel-settings">
+      <form id="settingsForm" class="settings-form">
+        <div class="section-heading">GitHub 同步設定（零費用）</div>
+        <label class="field">
+          <span>GitHub Repository（owner/repo）</span>
+          <input type="text" id="settingRepo" placeholder="nick0116123/-" required />
+        </label>
+        <div class="two-col">
+          <label class="field">
+            <span>Branch</span>
+            <input type="text" id="settingBranch" placeholder="main" required />
+          </label>
+          <label class="field">
+            <span>JSON 檔案路徑</span>
+            <input type="text" id="settingDataPath" placeholder="docs/data/games.json" required />
+          </label>
+        </div>
+        <label class="field">
+          <span>GitHub Fine-grained Token（僅存本機瀏覽器）</span>
+          <input type="password" id="settingGithubToken" placeholder="github_pat_..." autocomplete="off" />
+          <small>只需給予此 Repo 的 Contents: Read &amp; Write 權限。</small>
+        </label>
+
+        <div class="settings-inline-actions">
+          <button type="button" class="btn secondary compact" id="testGithubBtn">測試 GitHub 連線</button>
+          <span class="inline-status" id="testGithubStatus"></span>
+        </div>
+
+        <div class="section-heading">選配 AI 補強解析（Google Gemini 免費額度）</div>
+        <label class="field">
+          <span>Gemini 解析模式</span>
+          <select id="settingGeminiMode">
+            <option value="off">關閉（僅使用內建台南羽球規則引擎，完全免金鑰）</option>
+            <option value="low_confidence">僅補強低信心／口語複雜貼文（推薦，最省額度）</option>
+            <option value="all">全部新貼文皆使用 Gemini 解析</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>Gemini API Key（選填）</span>
+          <input type="password" id="settingGeminiKey" placeholder="AIza..." autocomplete="off" />
+        </label>
+
+        <div class="section-heading">自訂台南球館字典（選填）</div>
+        <label class="field">
+          <span>每行格式：球館名稱,行政區,別名（可省略）</span>
+          <textarea id="settingCustomVenues" rows="3" placeholder="例如：羽克打球聚會所,仁德區,羽克"></textarea>
+        </label>
+
+        <button type="submit" class="btn primary">儲存設定</button>
+        <div class="notice hidden" id="settingsNotice"></div>
+      </form>
+    </section>
+  </main>
+
+  <script src="popup.js" type="module"></script>
+</body>
+</html>

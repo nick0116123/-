@@ -1,0 +1,25 @@
+{
+  "name": "台南羽球臨打快查",
+  "short_name": "台南羽球臨打",
+  "description": "整理台南 Facebook 羽球社團臨打資訊，手機快速依日期、行政區、程度與費用篩選找球報名。",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#f4f7f5",
+  "theme_color": "#0f766e",
+  "icons": [
+    {
+      "src": "icons/icon192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "icons/icon512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

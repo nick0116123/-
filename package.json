@@ -1,0 +1,10 @@
+{
+  "name": "tainan-badminton-pickup",
+  "version": "1.0.0",
+  "description": "台南羽球臨打 FB 社團擷取 Chrome 擴充功能與 GitHub Pages 手機版 PWA",
+  "type": "module",
+  "scripts": {
+    "test": "node --test tests/*.test.js",
+    "sync-ext": "node scripts/sync-shared.mjs"
+  }
+}
