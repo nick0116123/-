@@ -346,7 +346,14 @@ els.startScrapeBtn.addEventListener('click', async () => {
     }
 
     if (!scrapeRes.posts || scrapeRes.posts.length === 0) {
-      showNotice(els.captureNotice, '未在畫面中擷取到貼文，請確認已登入 FB 且社團貼文已載入完成。', 'warning');
+      const diag = scrapeRes.diagnostics
+        ? `（診斷：feed=${scrapeRes.diagnostics.feeds}, children=${scrapeRes.diagnostics.feedChildren}, msg=${scrapeRes.diagnostics.msgNodes}, pos=${scrapeRes.diagnostics.posinsets}, art=${scrapeRes.diagnostics.articles}）`
+        : '';
+      showNotice(
+        els.captureNotice,
+        `未在畫面中擷取到貼文，請確認已登入 FB 且停留在「討論區」貼文頁。${diag}`,
+        'warning',
+      );
       els.progressBox.classList.add('hidden');
       return;
     }

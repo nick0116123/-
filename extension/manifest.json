@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "台南羽球臨打同步助手",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "在 Facebook 羽球社團一鍵擷取臨打貼文、結構化解析並免費同步到你的手機版 GitHub Pages 查球網頁。",
   "permissions": [
     "activeTab",

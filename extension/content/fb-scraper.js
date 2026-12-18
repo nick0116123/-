@@ -1,11 +1,11 @@
 /**
  * Facebook 社團頁面 DOM 擷取腳本（Content Script）
  *
- * 設計重點：
- * 1. 僅在使用者於已登入之正常分頁手動點擊「開始抓取」後運作。
- * 2. 採用隨機延遲的擬人化捲動節奏，並自動點擊「查看更多 / See more」展開折疊長文。
- * 3. 優先使用語意屬性（role="article", dir="auto", href="/posts/"）降低 FB class 混淆變動影響。
- * 4. 支援隨時中斷，並排除留言區文字避免干擾主貼文解析。
+ * 支援 2025/2026 新版 Facebook Comet 社團 DOM 結構：
+ * 1. 多策略貼文節點偵測：[role="feed"] 直接子節點、[aria-posinset]、
+ *    [data-ad-rendering-role="story_message"] 反查外層卡片、以及傳統 [role="article"]。
+ * 2. 自動點擊「查看更多 / See more」展開折疊長文，排除留言區與發文框。
+ * 3. 擬人化隨機延遲捲動，支援隨時停止並回傳診斷資訊。
  */
 
 (() => {
@@ -17,6 +17,12 @@
 
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   const randomBetween = (min, max) => Math.floor(Math.random() * (max - min + 1)) + min;
+
+  const MESSAGE_SELECTOR = [
+    '[data-ad-rendering-role="story_message"]',
+    '[data-ad-preview="message"]',
+    '[data-ad-comet-preview="message"]',
+  ].join(', ');
 
   function simpleHash(input) {
     const str = String(input || '');
@@ -62,7 +68,6 @@
     if (!label) return formatTaiwanIso(now);
     const text = label.trim();
 
-    // 剛剛 / 分鐘 / 小時 / 天
     const minMatch = text.match(/(\d+)\s*(?:分鐘|分|m\b|min)/i);
     if (minMatch) return formatTaiwanIso(new Date(now.getTime() - Number(minMatch[1]) * 60 * 1000));
 
@@ -76,7 +81,6 @@
       return formatTaiwanIso(new Date(now.getTime() - 86400 * 1000));
     }
 
-    // 12月18日
     const mdMatch = text.match(/(\d{1,2})\s*月\s*(\d{1,2})\s*日/);
     if (mdMatch) {
       const year = now.getFullYear();
@@ -87,52 +91,149 @@
     return formatTaiwanIso(now);
   }
 
+  function isCommentNode(el) {
+    if (!el || !el.closest) return false;
+    const commentContainer = el.closest(
+      '[aria-label*="留言"], [aria-label*="Comment"], [aria-label*="回覆"], [aria-label*="Reply"]',
+    );
+    if (!commentContainer) return false;
+    // 排除整個貼文外層按鈕誤判，僅視為留言容器（通常是 article 或 ul/li）
+    const role = commentContainer.getAttribute('role');
+    return role === 'article' || commentContainer.tagName === 'UL' || commentContainer.tagName === 'FORM';
+  }
+
+  function looksLikePostCard(el) {
+    if (!el || el.nodeType !== 1) return false;
+    // 排除留言節點與發文輸入框
+    const aria = el.getAttribute('aria-label') || '';
+    if (/留言|Comment|回覆|Reply/i.test(aria) && el.getAttribute('role') === 'article') return false;
+    if (el.querySelector('[role="textbox"][aria-label*="建立"], [role="textbox"][aria-label*="貼文"]')) {
+      if (!el.querySelector(MESSAGE_SELECTOR)) return false;
+    }
+
+    const textLen = (el.innerText || '').trim().length;
+    if (textLen < 20) return false;
+
+    if (el.querySelector(MESSAGE_SELECTOR)) return true;
+    if (el.querySelector('a[href*="/posts/"], a[href*="/permalink/"], a[href*="multi_permalinks"]')) return true;
+    if (el.querySelector('[aria-label="讚"], [aria-label="Like"], [aria-label="留言"], [aria-label="Leave a comment"]')) {
+      return true;
+    }
+    return false;
+  }
+
   /**
-   * 取得頂層貼文節點（排除留言層級的巢狀 role="article"）。
+   * 多策略偵測目前畫面上的所有社團貼文卡片（排除留言區與重複包覆節點）。
    */
-  function getTopLevelArticles() {
-    const feed = document.querySelector('[role="feed"]') || document.body;
-    const all = Array.from(feed.querySelectorAll('[role="article"]'));
-    return all.filter((el) => {
-      const parentArticle = el.parentElement?.closest('[role="article"]');
-      return !parentArticle;
+  function getPostCards() {
+    const main = document.querySelector('[role="main"]') || document.body;
+    const feeds = Array.from(main.querySelectorAll('[role="feed"]'));
+    const candidateSet = new Set();
+
+    // 策略 1：從所有 story_message / ad-preview 內文節點反查所屬貼文卡片（最抗改版）
+    const msgNodes = Array.from(main.querySelectorAll(MESSAGE_SELECTOR));
+    for (const msg of msgNodes) {
+      if (isCommentNode(msg)) continue;
+      let card = msg.closest('[aria-posinset]') || msg.closest('[role="article"]');
+      if (!card) {
+        // 往外找到作為 [role="feed"] 直接子節點的卡片容器
+        let cur = msg;
+        while (cur && cur.parentElement && cur.parentElement !== main && cur.parentElement !== document.body) {
+          if (cur.parentElement.getAttribute('role') === 'feed') {
+            card = cur;
+            break;
+          }
+          cur = cur.parentElement;
+        }
+      }
+      // 如果不在 feed 內（例如精選貼文），往上找含讚/留言按鈕的區塊
+      if (!card) {
+        let cur = msg.parentElement;
+        for (let depth = 0; depth < 8 && cur && cur !== main; depth += 1) {
+          if (cur.querySelector('[aria-label="讚"], [aria-label="Like"], a[href*="/posts/"], a[href*="/permalink/"]')) {
+            card = cur;
+            break;
+          }
+          cur = cur.parentElement;
+        }
+      }
+      if (card) candidateSet.add(card);
+    }
+
+    // 策略 2：[role="feed"] 的直接子節點（2025/2026 Comet 社團主流結構）
+    for (const feed of feeds) {
+      for (const child of Array.from(feed.children)) {
+        if (looksLikePostCard(child)) {
+          candidateSet.add(child);
+        }
+      }
+    }
+
+    // 策略 3：[aria-posinset] 節點
+    for (const node of Array.from(main.querySelectorAll('[aria-posinset]'))) {
+      if (looksLikePostCard(node)) {
+        candidateSet.add(node);
+      }
+    }
+
+    // 策略 4：傳統頂層 [role="article"]
+    for (const art of Array.from(main.querySelectorAll('[role="article"]'))) {
+      if (art.parentElement?.closest('[role="article"]')) continue;
+      if (looksLikePostCard(art)) {
+        candidateSet.add(art);
+      }
+    }
+
+    // 去除互相包含的重複外層（若 A 包含 B 且兩者皆在集合內，僅保留較精準的單一貼文卡片）
+    const candidates = Array.from(candidateSet);
+    return candidates.filter((el) => {
+      // 保留不包含其他候選卡片的節點，但若該節點是 feed 直接子元素且內層只有一個子候選，優先留 feed 子元素（較完整含作者與連結）
+      const containedOthers = candidates.filter((other) => other !== el && el.contains(other));
+      if (containedOthers.length === 0) {
+        const outerFeedChild = candidates.find(
+          (other) => other !== el && other.contains(el) && other.parentElement?.getAttribute('role') === 'feed',
+        );
+        return !outerFeedChild;
+      }
+      return containedOthers.length === 1 && el.parentElement?.getAttribute('role') === 'feed';
     });
   }
 
   /**
    * 嘗試展開貼文內的「查看更多 / See more」按鈕（僅限主文區，不點留言區）。
    */
-  async function expandSeeMore(article) {
-    const candidates = Array.from(article.querySelectorAll('div[role="button"], span[role="button"]'));
+  async function expandSeeMore(card) {
+    const scope = card.querySelector(MESSAGE_SELECTOR) || card;
+    const candidates = Array.from(scope.querySelectorAll('div[role="button"], span[role="button"]'));
     let clicked = false;
     for (const btn of candidates) {
-      if (btn.closest('[aria-label*="留言"], [aria-label*="Comment"]')) continue;
+      if (isCommentNode(btn)) continue;
       const text = (btn.innerText || '').trim();
-      if (/^(查看更多|顯示更多|See more)$/i.test(text)) {
+      if (/^(查看更多|顯示更多|See more|…\s*查看更多)$/i.test(text)) {
         try {
           btn.click();
           clicked = true;
         } catch {
-          // 忽略偶發不可點擊節點
+          // 忽略不可點擊節點
         }
       }
     }
     if (clicked) {
-      await sleep(220);
+      await sleep(260);
     }
   }
 
   /**
-   * 從單一貼文節點擷取網址、作者、發文時間與完整主文。
+   * 從單一貼文卡片擷取網址、作者、發文時間與完整主文。
    */
-  function extractArticleData(article, groupMeta) {
+  function extractCardData(card, groupMeta) {
     // 1. 貼文連結與時間文字
-    const links = Array.from(article.querySelectorAll('a[href]'));
+    const links = Array.from(card.querySelectorAll('a[href]'));
     let postUrl = null;
     let timeText = '';
 
     for (const a of links) {
-      if (a.closest('[aria-label*="留言"], [aria-label*="Comment"]')) continue;
+      if (isCommentNode(a)) continue;
       const href = a.getAttribute('href') || '';
       if (/\/posts\/|\/permalink\/|multi_permalinks=|story_fbid=/i.test(href)) {
         postUrl = cleanFbUrl(href);
@@ -142,42 +243,82 @@
       }
     }
 
+    // 備援抓時間文字（當連結尚未展開為 /posts/ 時）
+    if (!timeText) {
+      for (const a of links) {
+        if (isCommentNode(a)) continue;
+        const t = (a.getAttribute('aria-label') || a.innerText || '').trim();
+        if (/^(?:\d+\s*(?:分鐘|小時|天|分|時|m|h|d)|昨天|\d{1,2}月\d{1,2}日)/i.test(t)) {
+          timeText = t;
+          const href = a.getAttribute('href') || '';
+          if (!postUrl && href && href !== '#' && href.includes('/groups/')) {
+            postUrl = cleanFbUrl(href);
+          }
+          break;
+        }
+      }
+    }
+
     // 2. 作者名稱
     let authorName = '社團球友';
-    const headerCandidates = article.querySelectorAll('h2 a, h3 a, h4 a, strong a, h2 span, h3 span');
+    const headerCandidates = card.querySelectorAll(
+      '[data-ad-rendering-role="profile_name"] a, [data-ad-rendering-role="profile_name"] span, h2 a, h3 a, h4 a, strong a, h2 span, h3 span',
+    );
     for (const node of headerCandidates) {
+      if (isCommentNode(node)) continue;
       const t = (node.innerText || '').trim();
-      if (t && t.length >= 1 && t.length <= 40 && !/^(讚|留言|分享|查看更多|追蹤)$/.test(t)) {
+      if (
+        t
+        && t.length >= 1
+        && t.length <= 40
+        && !/^(讚|留言|分享|查看更多|追蹤|加入|公開社團|精選)$/i.test(t)
+      ) {
         authorName = t;
         break;
       }
     }
 
-    // 3. 主貼文內容（排除留言區與互動列）
+    // 3. 主貼文內容（優先讀 Facebook story_message / message 容器）
     let rawText = '';
-    const msgBox = article.querySelector('[data-ad-preview="message"], [data-ad-comet-preview="message"]');
-    if (msgBox) {
-      rawText = msgBox.innerText.trim();
-    } else {
-      const blocks = Array.from(article.querySelectorAll('div[dir="auto"]'))
+    const msgNodes = Array.from(card.querySelectorAll(MESSAGE_SELECTOR)).filter(
+      (n) => !isCommentNode(n),
+    );
+    if (msgNodes.length > 0) {
+      rawText = msgNodes
+        .map((n) => (n.innerText || '').trim())
+        .filter(Boolean)
+        .join('\n')
+        .trim();
+    }
+
+    // 若無 message 容器（例如純背景色短貼文或改版容器），退回掃描非留言區 dir="auto"
+    if (!rawText || rawText.length < 10) {
+      const blocks = Array.from(card.querySelectorAll('div[dir="auto"], span[dir="auto"]'))
         .filter((el) => {
-          if (el.closest('[aria-label*="留言"], [aria-label*="Comment"]')) return false;
-          if (el.closest('form')) return false;
-          // 排除內層重複文字
+          if (isCommentNode(el)) return false;
+          if (el.closest('form, [role="textbox"]')) return false;
+          if (el.closest('[data-ad-rendering-role="profile_name"]')) return false;
           if (el.parentElement?.closest('div[dir="auto"]')) return false;
           return true;
         })
-        .map((el) => el.innerText.trim())
-        .filter((t) => t.length >= 6 && !/^(讚|留言|分享|全部留言|最相關)$/.test(t));
+        .map((el) => (el.innerText || '').trim())
+        .filter(
+          (t) =>
+            t.length >= 6
+            && t !== authorName
+            && !/^(讚|留言|分享|全部留言|最相關|回覆|寫留言|傳送|查看更多|顯示較少|\d+\s*則留言|\d+\s*次分享)$/i.test(t),
+        );
 
-      rawText = blocks.join('\n').trim();
+      // 去除重複段落
+      const uniqueBlocks = Array.from(new Set(blocks));
+      rawText = uniqueBlocks.join('\n').trim();
     }
 
     if (!rawText || rawText.length < 10) return null;
 
-    // 清除尾端殘留「收合 / See less」
     rawText = rawText.replace(/\n?(查看更多|顯示較少|See more|See less)\s*$/i, '').trim();
 
+    const textHash = simpleHash(rawText);
     const postKey = postUrl || `${authorName}|${simpleHash(rawText.slice(0, 80))}`;
     return {
       postKey,
@@ -187,7 +328,19 @@
       postedAt: parseRelativeTimestamp(timeText),
       capturedAt: formatTaiwanIso(new Date()),
       rawText,
-      textHash: simpleHash(rawText),
+      textHash,
+    };
+  }
+
+  function collectDomDiagnostics() {
+    const main = document.querySelector('[role="main"]') || document.body;
+    return {
+      url: window.location.href.split('?')[0],
+      feeds: main.querySelectorAll('[role="feed"]').length,
+      feedChildren: main.querySelectorAll('[role="feed"] > div').length,
+      msgNodes: main.querySelectorAll(MESSAGE_SELECTOR).length,
+      posinsets: main.querySelectorAll('[aria-posinset]').length,
+      articles: main.querySelectorAll('[role="article"]').length,
     };
   }
 
@@ -226,21 +379,21 @@
         message: '開始掃描目前畫面貼文...',
       });
 
-      for (let round = 0; round < 60; round += 1) {
+      for (let round = 0; round < 65; round += 1) {
         if (shouldStop) {
           stopReason = 'stopped_by_user';
           break;
         }
 
-        const articles = getTopLevelArticles();
-        for (const article of articles) {
+        const cards = getPostCards();
+        for (const card of cards) {
           if (shouldStop) {
             stopReason = 'stopped_by_user';
             break;
           }
 
-          await expandSeeMore(article);
-          const item = extractArticleData(article, groupMeta);
+          await expandSeeMore(card);
+          const item = extractCardData(card, groupMeta);
           if (!item) continue;
 
           if (!collected.has(item.postKey)) {
@@ -280,7 +433,7 @@
 
         if (collected.size === lastCount) {
           stagnantRounds += 1;
-          if (stagnantRounds >= 4) {
+          if (stagnantRounds >= 5) {
             stopReason = 'end_of_feed';
             break;
           }
@@ -289,10 +442,10 @@
           lastCount = collected.size;
         }
 
-        // 擬人化捲動與隨機等待
-        const deltaY = Math.floor(window.innerHeight * (0.78 + Math.random() * 0.35));
+        // 擬人化捲動與隨機等待，讓 FB 懶載入有足夠時間渲染新貼文
+        const deltaY = Math.floor(window.innerHeight * (0.78 + Math.random() * 0.32));
         window.scrollBy({ top: deltaY, behavior: 'smooth' });
-        await sleep(randomBetween(900, 1650));
+        await sleep(randomBetween(1050, 1750));
       }
 
       const posts = Array.from(collected.values());
@@ -301,6 +454,7 @@
         stopReason,
         groupMeta,
         posts,
+        diagnostics: collectDomDiagnostics(),
       };
     } catch (err) {
       return { ok: false, error: err.message || '抓取過程中發生未知錯誤' };
@@ -314,7 +468,7 @@
     if (!message || !message.type) return false;
 
     if (message.type === 'PING_SCRAPER') {
-      sendResponse({ ok: true, isRunning, groupMeta: getGroupMeta() });
+      sendResponse({ ok: true, isRunning, groupMeta: getGroupMeta(), diagnostics: collectDomDiagnostics() });
       return false;
     }
 

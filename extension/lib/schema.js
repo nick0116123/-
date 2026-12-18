@@ -169,8 +169,15 @@ export function mergeAndPruneDataset(existingDataset, incomingSessions, options 
     }
   }
 
-  // 先保留既有但未在本次被覆寫的場次
-  const keptExisting = base.sessions.filter((s) => !incomingPostIds.has(s.postId));
+  const hasRealIncoming = incomingSessions.some(
+    (s) => s && s.groupId !== 'sample-tainan-badminton',
+  );
+
+  // 先保留既有但未在本次被覆寫的場次（有真實資料進來時自動清掉預設範例資料）
+  const keptExisting = base.sessions.filter((s) => {
+    if (hasRealIncoming && s.groupId === 'sample-tainan-badminton') return false;
+    return !incomingPostIds.has(s.postId);
+  });
   const combined = [...keptExisting, ...incomingSessions];
 
   // 去重（避免同一次抓取內產生重複 sessionId）並過濾過期資料
@@ -207,7 +214,9 @@ export function mergeAndPruneDataset(existingDataset, incomingSessions, options 
   // 合併來源社團清單
   const sourcesMap = new Map();
   for (const src of base.sources || []) {
-    if (src && src.groupId) sourcesMap.set(src.groupId, src);
+    if (!src || !src.groupId) continue;
+    if (hasRealIncoming && src.groupId === 'sample-tainan-badminton') continue;
+    sourcesMap.set(src.groupId, src);
   }
   if (sourceInfo && sourceInfo.groupId) {
     sourcesMap.set(sourceInfo.groupId, {
