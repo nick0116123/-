@@ -26,8 +26,10 @@ test('解析標準台南羽球臨打貼文並自動對應球館行政區', () =>
   assert.equal(s.feeMax, 200);
   assert.equal(s.shuttleBrand, 'RSL 4');
   assert.deepEqual(s.levelGradeRange, [4, 7]);
-  assert.ok(s.levelTags.includes('初上'));
-  assert.ok(s.levelTags.includes('中下'));
+  assert.equal(s.levelGradeExplicit, true);
+  assert.ok(s.levelText.includes('初上-中下'));
+  assert.ok(s.levelTags.includes('初階'));
+  assert.ok(s.levelTags.includes('初中階'));
   assert.equal(s.spotsLeft, 3);
   assert.equal(s.isFull, false);
   assert.equal(s.contact.lineId, 'tainan_badmin88');
@@ -35,7 +37,7 @@ test('解析標準台南羽球臨打貼文並自動對應球館行政區', () =>
   assert.ok(s.parseConfidence >= 0.9);
 });
 
-test('解析口語化貼文（相對日期明晚、中文時間半點、LINE 連結）', () => {
+test('解析口語化貼文（相對日期明晚、中文時間半點、LINE 連結、保留原文程度）', () => {
   const res = parseRawPost(SAMPLE_POSTS.colloquialShort);
   assert.equal(res.isPickupGame, true);
   assert.equal(res.sessions.length, 1);
@@ -51,8 +53,11 @@ test('解析口語化貼文（相對日期明晚、中文時間半點、LINE 連
   assert.equal(s.feeMin, 180);
   assert.equal(s.spotsLeft, 2);
   assert.equal(s.contact.lineUrl, 'https://line.me/ti/p/~meimei_play');
-  assert.ok(s.levelTags.includes('歡樂新手'));
-  assert.ok(s.levelTags.includes('初級'));
+  assert.ok(s.levelText.includes('歡樂新手到初級'));
+  assert.ok(s.levelTags.includes('新手'));
+  assert.ok(s.levelTags.includes('初階'));
+  assert.deepEqual(s.levelGradeRange, [1, 5]);
+  assert.equal(s.levelGradeExplicit, false);
 });
 
 test('一篇多場次貼文自動拆分並繼承球館、費用與各自額滿狀態', () => {
@@ -102,11 +107,19 @@ test('正確處理跨年日期（12月底發隔年1月場次）與安平區球�
   assert.equal(s.shuttleBrand, 'Yonex AS-30');
 });
 
-test('mergeAndPruneDataset 正確覆寫已編輯貼文並自動清理過期場次', () => {
+test('mergeAndPruneDataset 正確覆寫已編輯貼文、清除過期場次與範例資料', () => {
   const now = new Date('2026-12-18T12:00:00+08:00');
   const initial = createEmptyDataset();
+  initial.sources = [{ groupId: 'sample-tainan-badminton', groupName: '範例資料' }];
   initial.sessions = [
     ...parseRawPost(SAMPLE_POSTS.structuredTainan).sessions,
+    {
+      ...parseRawPost(SAMPLE_POSTS.colloquialShort).sessions[0],
+      sessionId: 'sample_demo_1',
+      postId: 'sample_demo',
+      groupId: 'sample-tainan-badminton',
+      date: '2026-12-19',
+    },
     {
       ...parseRawPost(SAMPLE_POSTS.colloquialShort).sessions[0],
       sessionId: 'fb_old_2026-12-10_1900',
@@ -115,7 +128,6 @@ test('mergeAndPruneDataset 正確覆寫已編輯貼文並自動清理過期場�
     },
   ];
 
-  // 同一個 postId (fb_100001) 被團主改成已額滿，加上新的一篇多場次貼文
   const incoming = [
     ...parseRawPost(SAMPLE_POSTS.editedToFull).sessions,
     ...parseRawPost(SAMPLE_POSTS.multiSessionPost).sessions,
@@ -135,6 +147,8 @@ test('mergeAndPruneDataset 正確覆寫已編輯貼文並自動清理過期場�
   assert.equal(summary.updatedCount, 1);
   assert.equal(summary.addedCount, 3);
   assert.equal(dataset.sessions.length, 4);
+  assert.equal(dataset.sessions.some((s) => s.groupId === 'sample-tainan-badminton'), false);
+  assert.equal(dataset.sources.some((s) => s.groupId === 'sample-tainan-badminton'), false);
 
   const updated = dataset.sessions.find((s) => s.postId === 'fb_100001');
   assert.equal(updated.isFull, true);
@@ -145,7 +159,6 @@ test('mergeAndPruneDataset 正確覆寫已編輯貼文並自動清理過期場�
 test('enhanceWithGemini 在正常回傳時升級欄位，在失敗時優雅回退', async () => {
   const ruleResult = parseRawPost(SAMPLE_POSTS.colloquialShort);
 
-  // 正常 mock 回應
   const okFetch = async () => ({
     ok: true,
     json: async () => ({
@@ -169,8 +182,9 @@ test('enhanceWithGemini 在正常回傳時升級欄位，在失敗時優雅回�
                         feeFemale: 180,
                         feeText: '$180（含勝利藍蓋）',
                         shuttleBrand: '勝利 藍蓋',
-                        levelTags: ['歡樂新手', '初級'],
-                        levelText: '歡樂新手～初級',
+                        levelTags: ['新手', '初階'],
+                        levelGradeRange: [1, 5],
+                        levelText: '歡樂新手到初級都歡迎',
                         spotsLeft: 2,
                         isFull: false,
                       },

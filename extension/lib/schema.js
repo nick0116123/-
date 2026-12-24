@@ -1,18 +1,67 @@
 /**
- * 資料結構定義、台灣時區（UTC+8）日期運算、去重合併與自動過期清理。
+ * 資料結構定義、台灣羽球推廣協會 1-18 級分級表、
+ * 台灣時區（UTC+8）日期運算、去重合併與自動過期清理。
  */
 
 export const SCHEMA_VERSION = 1;
 export const DAY_NAMES_ZH = ['日', '一', '二', '三', '四', '五', '六'];
 
-export const STANDARD_LEVEL_TAGS = [
-  '歡樂新手',
-  '初級',
-  '初上',
-  '中下',
-  '中級',
-  '中上以上',
+/**
+ * 台灣羽球推廣協會 1–18 級（7 階段）對照表
+ * 用於標準化篩選與手機版一鍵參考對照。
+ */
+export const BADMINTON_LEVEL_TABLE = [
+  {
+    tag: '新手',
+    label: '新手階',
+    grades: [1, 3],
+    pickupAlias: '歡樂 / 新手',
+    yearsHint: '1 年內',
+    summary: '認識規則與禮儀、發球穩定、中後場定點高球能來回。',
+  },
+  {
+    tag: '初階',
+    label: '初階',
+    grades: [4, 5],
+    pickupAlias: '零打初階 / 初上',
+    yearsHint: '1–3 年',
+    summary: '握拍正確、高遠球能打到中後場、會基本平推與簡單腳步。',
+  },
+  {
+    tag: '初中階',
+    label: '初中階',
+    grades: [6, 7],
+    pickupAlias: '零打中下',
+    yearsHint: '3–5 年',
+    summary: '懂基本雙打輪轉、開始會殺球切球與基本防守，臨打最大宗。',
+  },
+  {
+    tag: '中階',
+    label: '中階',
+    grades: [8, 9],
+    pickupAlias: '零打中階',
+    yearsHint: '5–10 年',
+    summary: '有基本戰略與打點、熟輪轉，切殺長吊七成以上穩定度。',
+  },
+  {
+    tag: '中進階',
+    label: '中進階',
+    grades: [10, 12],
+    pickupAlias: '零打中上',
+    yearsHint: '10 年以上',
+    summary: '輪轉活用、反拍可處理多數球路、高速走位並具強攻得分力。',
+  },
+  {
+    tag: '高階',
+    label: '高階／職業',
+    grades: [13, 18],
+    pickupAlias: '校隊 / 甲乙組',
+    yearsHint: '校隊・體保・甲組',
+    summary: '13–15 級為校隊前段與社會甲組；16–18 級為職業與國手級。',
+  },
 ];
+
+export const STANDARD_LEVEL_TAGS = BADMINTON_LEVEL_TABLE.map((item) => item.tag);
 
 /**
  * 輕量同步 FNV-1a 32-bit 雜湊，用於 textHash 與備援 postId（瀏覽器與 Node 共用）。
@@ -33,7 +82,6 @@ export function simpleHash(input) {
 export function getTaiwanDateParts(dateInput = new Date()) {
   const d = dateInput instanceof Date ? dateInput : new Date(dateInput);
   const valid = Number.isNaN(d.getTime()) ? new Date() : d;
-  // 轉成 UTC+8 毫秒後用 UTC getter 讀取，不受執行主機本機時區影響
   const tw = new Date(valid.getTime() + 8 * 60 * 60 * 1000);
   const year = tw.getUTCFullYear();
   const month = tw.getUTCMonth() + 1;
@@ -133,8 +181,8 @@ export function createEmptyDataset() {
 /**
  * 合併既有資料與本次新解析的場次：
  * 1. 以 postId 為單位覆寫更新（確保團主編輯原文「已額滿」或名額變動時同步更新）
- * 2. 自動清理過期場次（date < today - keepPastDays，預設保留 1 天內以容錯跨日）
- * 3. 保留無日期（date === null）但近 7 天內擷取的場次供人工核對
+ * 2. 當同步真實 FB 貼文時自動清除預設範例資料（sample-tainan-badminton）
+ * 3. 自動清理過期場次（date < today - keepPastDays，預設保留 1 天內以容錯跨日）
  * 4. 依日期、開始時間升冪排序（無日期放最後）
  */
 export function mergeAndPruneDataset(existingDataset, incomingSessions, options = {}) {
@@ -160,7 +208,6 @@ export function mergeAndPruneDataset(existingDataset, incomingSessions, options 
   let updatedCount = 0;
   let prunedCount = 0;
 
-  // 統計新增與更新（以場次為單位）
   for (const s of incomingSessions) {
     if (existingPostIds.has(s.postId)) {
       updatedCount += 1;
@@ -173,14 +220,12 @@ export function mergeAndPruneDataset(existingDataset, incomingSessions, options 
     (s) => s && s.groupId !== 'sample-tainan-badminton',
   );
 
-  // 先保留既有但未在本次被覆寫的場次（有真實資料進來時自動清掉預設範例資料）
   const keptExisting = base.sessions.filter((s) => {
     if (hasRealIncoming && s.groupId === 'sample-tainan-badminton') return false;
     return !incomingPostIds.has(s.postId);
   });
   const combined = [...keptExisting, ...incomingSessions];
 
-  // 去重（避免同一次抓取內產生重複 sessionId）並過濾過期資料
   const bySessionId = new Map();
   for (const session of combined) {
     if (!session || !session.sessionId) continue;
@@ -211,7 +256,6 @@ export function mergeAndPruneDataset(existingDataset, incomingSessions, options 
     return (a.venueName || '').localeCompare(b.venueName || '', 'zh-Hant');
   });
 
-  // 合併來源社團清單
   const sourcesMap = new Map();
   for (const src of base.sources || []) {
     if (!src || !src.groupId) continue;

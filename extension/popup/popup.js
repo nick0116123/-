@@ -25,7 +25,9 @@ const els = {
   maxPostsInput: document.getElementById('maxPostsInput'),
   stopOnKnownInput: document.getElementById('stopOnKnownInput'),
   startScrapeBtn: document.getElementById('startScrapeBtn'),
+  runBgSyncBtn: document.getElementById('runBgSyncBtn'),
   stopScrapeBtn: document.getElementById('stopScrapeBtn'),
+  autoSyncStatusNotice: document.getElementById('autoSyncStatusNotice'),
   progressBox: document.getElementById('progressBox'),
   progressFill: document.getElementById('progressFill'),
   progressText: document.getElementById('progressText'),
@@ -62,6 +64,10 @@ const els = {
   testGithubStatus: document.getElementById('testGithubStatus'),
   settingGeminiMode: document.getElementById('settingGeminiMode'),
   settingGeminiKey: document.getElementById('settingGeminiKey'),
+  settingAutoSyncEnabled: document.getElementById('settingAutoSyncEnabled'),
+  settingAutoSyncUrls: document.getElementById('settingAutoSyncUrls'),
+  settingAutoSyncInterval: document.getElementById('settingAutoSyncInterval'),
+  useCurrentGroupUrlBtn: document.getElementById('useCurrentGroupUrlBtn'),
   settingCustomVenues: document.getElementById('settingCustomVenues'),
   settingsNotice: document.getElementById('settingsNotice'),
 };
@@ -114,16 +120,17 @@ async function detectActiveTab() {
     const url = tab.url || '';
     const isFbGroup = /^https:\/\/(?:www|m)\.facebook\.com\/groups\/[^/?#]+/i.test(url);
     state.isFbGroupPage = isFbGroup;
+    state.activeTabUrl = url.split('?')[0];
 
     if (isFbGroup) {
       els.tabStatusDot.className = 'status-dot ready';
       els.tabStatusTitle.textContent = tab.title?.replace(/\s*\|\s*Facebook.*$/i, '') || 'FB 社團頁面就緒';
-      els.tabStatusDesc.textContent = url.split('?')[0];
+      els.tabStatusDesc.textContent = state.activeTabUrl;
       els.startScrapeBtn.disabled = false;
     } else {
       els.tabStatusDot.className = 'status-dot warn';
       els.tabStatusTitle.textContent = '目前不在 FB 社團頁面';
-      els.tabStatusDesc.textContent = '請切換至 Facebook 台南羽球臨打社團分頁後再點開始抓取（或用下方手動貼上測試）';
+      els.tabStatusDesc.textContent = '免開 FB 網頁可直接點「⚡ 背景一鍵同步」，或至「3. 設定」開啟定時自動同步';
       els.startScrapeBtn.disabled = true;
     }
   } catch (err) {
@@ -144,14 +151,25 @@ async function loadInitialState() {
     els.settingGithubToken.value = state.settings.githubToken || '';
     els.settingGeminiMode.value = state.settings.geminiMode || 'off';
     els.settingGeminiKey.value = state.settings.geminiApiKey || '';
+    els.settingAutoSyncEnabled.checked = Boolean(state.settings.autoSyncEnabled);
+    els.settingAutoSyncUrls.value = state.settings.autoSyncGroupUrlsText || '';
+    els.settingAutoSyncInterval.value = String(state.settings.autoSyncIntervalMin || 120);
     els.settingCustomVenues.value = state.settings.customVenuesText || '';
     updatePwaLink();
   }
 
-  const stored = await chrome.storage.local.get(['lastSyncAt', 'lastPreview']);
+  const stored = await chrome.storage.local.get(['lastSyncAt', 'lastPreview', 'lastAutoSyncStatus']);
   if (stored.lastSyncAt) {
     const dt = new Date(stored.lastSyncAt);
     els.lastSyncText.textContent = `上次同步：${dt.toLocaleString('zh-TW', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })}`;
+  }
+  if (stored.lastAutoSyncStatus) {
+    const st = stored.lastAutoSyncStatus;
+    const t = new Date(st.at).toLocaleString('zh-TW', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+    showNotice(els.autoSyncStatusNotice, `最近背景同步 (${t})：${st.message}`, st.ok ? 'ok' : 'warning');
+  } else if (state.settings?.autoSyncEnabled) {
+    const hrs = Math.round((state.settings.autoSyncIntervalMin || 120) / 60);
+    showNotice(els.autoSyncStatusNotice, `已啟用背景自動同步（每 ${hrs} 小時自動抓並推上 GitHub）。`);
   }
   if (stored.lastPreview && Array.isArray(stored.lastPreview.parsedSessions)) {
     renderPreview(stored.lastPreview);
@@ -208,7 +226,7 @@ function renderPreview(preview) {
     const districtLabel = s.district ? `[${s.district}] ` : '';
     const venueLabel = s.venueName || '未辨識球館';
     const feeLabel = s.feeText || '費用未標';
-    const levelLabel = s.levelTags?.length ? s.levelTags.join('/') : '程度未標';
+    const levelLabel = s.levelText || (s.levelTags?.length ? s.levelTags.join('/') : '程度未標');
 
     const statusBadge = s.isFull
       ? '<span class="pill full">已額滿</span>'
@@ -479,6 +497,47 @@ els.pushGithubBtn.addEventListener('click', async () => {
   }
 });
 
+// 背景一鍵自動同步（免手動開啟 FB 社團分頁）
+els.runBgSyncBtn.addEventListener('click', async () => {
+  hideNotice(els.captureNotice);
+  els.runBgSyncBtn.disabled = true;
+  els.runBgSyncBtn.textContent = '背景同步中（可放心關閉小視窗）...';
+  showNotice(els.autoSyncStatusNotice, '正在背景開啟社團分頁抓取並推送，完成後會自動關閉分頁...');
+
+  try {
+    const res = await chrome.runtime.sendMessage({ type: 'RUN_AUTO_SYNC_NOW' });
+    if (!res?.ok) {
+      showNotice(els.autoSyncStatusNotice, res?.error || '背景同步未成功', 'error');
+    } else {
+      showNotice(els.autoSyncStatusNotice, res.message || '背景同步成功！', 'ok');
+      els.lastSyncText.textContent = '剛剛背景同步完成';
+      if (res.pagesUrl) els.openPwaLink.href = res.pagesUrl;
+    }
+  } catch (err) {
+    showNotice(els.autoSyncStatusNotice, err.message, 'error');
+  } finally {
+    els.runBgSyncBtn.disabled = false;
+    els.runBgSyncBtn.textContent = '⚡ 背景一鍵同步（免開 FB 網頁）';
+  }
+});
+
+// 帶入目前分頁的 FB 社團網址
+els.useCurrentGroupUrlBtn.addEventListener('click', () => {
+  if (!state.isFbGroupPage || !state.activeTabUrl) {
+    showNotice(els.settingsNotice, '目前分頁不是 Facebook 社團頁面，請先切換到社團分頁再點一次。', 'warning');
+    return;
+  }
+  const existing = els.settingAutoSyncUrls.value
+    .split('\n')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (!existing.includes(state.activeTabUrl)) {
+    existing.push(state.activeTabUrl);
+    els.settingAutoSyncUrls.value = existing.join('\n');
+  }
+  showNotice(els.settingsNotice, `已帶入：${state.activeTabUrl}（記得按最下方「儲存設定」）`, 'ok');
+});
+
 // 儲存設定
 els.settingsForm.addEventListener('submit', async (e) => {
   e.preventDefault();
@@ -489,6 +548,9 @@ els.settingsForm.addEventListener('submit', async (e) => {
     githubToken: els.settingGithubToken.value.trim(),
     geminiMode: els.settingGeminiMode.value,
     geminiApiKey: els.settingGeminiKey.value.trim(),
+    autoSyncEnabled: els.settingAutoSyncEnabled.checked,
+    autoSyncGroupUrlsText: els.settingAutoSyncUrls.value.trim(),
+    autoSyncIntervalMin: Number(els.settingAutoSyncInterval.value) || 120,
     customVenuesText: els.settingCustomVenues.value,
   };
 
@@ -500,7 +562,10 @@ els.settingsForm.addEventListener('submit', async (e) => {
   if (res?.ok) {
     state.settings = res.settings;
     updatePwaLink();
-    showNotice(els.settingsNotice, '設定已儲存在本機瀏覽器。', 'ok');
+    const autoMsg = nextSettings.autoSyncEnabled && nextSettings.autoSyncGroupUrlsText
+      ? `（已開啟每 ${Math.round(nextSettings.autoSyncIntervalMin / 60)} 小時背景自動同步）`
+      : '';
+    showNotice(els.settingsNotice, `設定已儲存在本機瀏覽器。${autoMsg}`, 'ok');
   } else {
     showNotice(els.settingsNotice, `儲存失敗：${res?.error || ''}`, 'error');
   }

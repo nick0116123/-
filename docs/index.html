@@ -30,6 +30,9 @@
           </div>
         </div>
         <div class="topbar-actions">
+          <button type="button" class="guide-btn" id="openLevelGuideBtn" title="台灣羽球推廣協會 1–18 級分級表">
+            📊 分級表
+          </button>
           <button type="button" class="icon-btn" id="refreshBtn" aria-label="重新整理最新場次" title="重新整理">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
           </button>
@@ -132,14 +135,17 @@
       </div>
 
       <div class="filter-group">
-        <h3>程度分級</h3>
+        <div class="filter-group-head">
+          <h3>程度分級（台灣羽球推廣協會 1–18 級）</h3>
+          <button type="button" class="text-btn" id="openLevelGuideFromFilterBtn">查看分級表</button>
+        </div>
         <div class="chip-grid" id="levelChips">
-          <button type="button" class="select-chip" data-level="歡樂新手">歡樂新手</button>
-          <button type="button" class="select-chip" data-level="初級">初級</button>
-          <button type="button" class="select-chip" data-level="初上">初上</button>
-          <button type="button" class="select-chip" data-level="中下">中下</button>
-          <button type="button" class="select-chip" data-level="中級">中級</button>
-          <button type="button" class="select-chip" data-level="中上以上">中上以上</button>
+          <button type="button" class="select-chip" data-level="新手">新手 (1–3級)</button>
+          <button type="button" class="select-chip" data-level="初階">初階 (4–5級)</button>
+          <button type="button" class="select-chip" data-level="初中階">初中階／中下 (6–7級)</button>
+          <button type="button" class="select-chip" data-level="中階">中階 (8–9級)</button>
+          <button type="button" class="select-chip" data-level="中進階">中進階／中上 (10–12級)</button>
+          <button type="button" class="select-chip" data-level="高階">高階 (13–18級)</button>
         </div>
       </div>
 
@@ -170,6 +176,17 @@
       <button type="button" class="close-btn" id="closeDetailDrawerBtn" aria-label="關閉詳情">✕</button>
     </div>
     <div class="sheet-body" id="detailBody"></div>
+  </aside>
+
+  <!-- 台灣羽球推廣協會 1–18 級分級對照表 Bottom Sheet -->
+  <div class="sheet-backdrop hidden" id="levelGuideBackdrop"></div>
+  <aside class="bottom-sheet hidden" id="levelGuideDrawer" role="dialog" aria-modal="true" aria-labelledby="levelGuideTitle">
+    <div class="sheet-handle" aria-hidden="true"></div>
+    <div class="sheet-header">
+      <h2 id="levelGuideTitle">台灣羽球推廣協會 1–18 級對照表</h2>
+      <button type="button" class="close-btn" id="closeLevelGuideBtn" aria-label="關閉分級表">✕</button>
+    </div>
+    <div class="sheet-body" id="levelGuideBody"></div>
   </aside>
 
   <!-- 輕量提示 Toast -->

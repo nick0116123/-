@@ -106,6 +106,32 @@ body {
   color: var(--text-muted);
 }
 
+.topbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.guide-btn {
+  appearance: none;
+  border: 1px solid var(--border);
+  background: var(--surface-tint);
+  color: var(--brand-dark);
+  height: 38px;
+  padding: 0 11px;
+  border-radius: 11px;
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.15s ease;
+}
+
+.guide-btn:hover {
+  background: var(--brand-soft);
+}
+
 .icon-btn {
   appearance: none;
   border: 1px solid var(--border);
@@ -964,6 +990,92 @@ body {
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.2);
   max-width: calc(100vw - 32px);
   text-align: center;
+}
+
+/* 程度原寫與協會參考徽章 */
+.meta-pill.level-orig {
+  color: var(--text);
+  background: #edf4f1;
+}
+
+.meta-pill.grade-ref {
+  appearance: none;
+  border: 1px dashed var(--border-strong);
+  background: var(--surface);
+  color: var(--brand-dark);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.meta-pill.grade-ref:hover {
+  background: var(--brand-soft);
+}
+
+/* 1-18 級分級表卡片 */
+.level-guide-intro {
+  font-size: 13px;
+  color: var(--text-secondary);
+  margin: 0 0 12px;
+  line-height: 1.55;
+}
+
+.level-guide-list {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.level-guide-row {
+  background: var(--surface-tint);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 10px 12px;
+}
+
+.level-guide-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  margin-bottom: 5px;
+}
+
+.level-guide-badge {
+  font-family: "Outfit", "Noto Sans TC", sans-serif;
+  font-size: 13px;
+  font-weight: 700;
+  color: #fff;
+  background: var(--brand);
+  padding: 2px 9px;
+  border-radius: var(--radius-pill);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.level-guide-alias {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--brand-dark);
+}
+
+.level-guide-desc {
+  margin: 0;
+  font-size: 13px;
+  color: var(--text-secondary);
+  line-height: 1.5;
+}
+
+.level-guide-tip {
+  margin-top: 14px;
+  padding: 10px 12px;
+  border-radius: 11px;
+  background: var(--accent-soft);
+  color: #92400e;
+  font-size: 12.5px;
+  line-height: 1.5;
 }
 
 @media (max-width: 390px) {

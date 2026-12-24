@@ -150,6 +150,29 @@
           <input type="password" id="settingGeminiKey" placeholder="AIza..." autocomplete="off" />
         </label>
 
+        <div class="section-heading">⚡ 背景定時自動同步（免手動開 FB 網頁）</div>
+        <label class="checkbox-field" style="margin-bottom: 8px; color: var(--text); font-weight: 600;">
+          <input type="checkbox" id="settingAutoSyncEnabled" />
+          <span>啟用背景定時自動抓取並推送（電腦開著 Chrome 即自動跑）</span>
+        </label>
+        <label class="field">
+          <span>目標 FB 社團網址（每行一個，可填多個）</span>
+          <textarea id="settingAutoSyncUrls" rows="2" placeholder="https://www.facebook.com/groups/你的社團ID/"></textarea>
+          <div style="margin-top:4px;">
+            <button type="button" class="mini-btn" id="useCurrentGroupUrlBtn">+ 帶入目前分頁的 FB 社團網址</button>
+          </div>
+        </label>
+        <label class="field">
+          <span>自動同步間隔</span>
+          <select id="settingAutoSyncInterval">
+            <option value="60">每 1 小時同步一次</option>
+            <option value="120" selected>每 2 小時同步一次（推薦）</option>
+            <option value="240">每 4 小時同步一次</option>
+            <option value="360">每 6 小時同步一次</option>
+            <option value="720">每 12 小時同步一次</option>
+          </select>
+        </label>
+
         <div class="section-heading">自訂台南球館字典（選填）</div>
         <label class="field">
           <span>每行格式：球館名稱,行政區,別名（可省略）</span>

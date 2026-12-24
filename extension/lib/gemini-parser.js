@@ -35,7 +35,10 @@ function buildPrompt(postsBatch, referenceDateIso) {
 3. date 必須是 YYYY-MM-DD（依據 postedAt 與台灣時區推算明確日期；真的推不出來才填 null）。
 4. startTime 與 endTime 使用 24 小時制 HH:MM（例如 "19:00"、"21:00"）。
 5. district 必須盡量對應台南市行政區（如：${TAINAN_DISTRICTS.slice(0, 14).join('、')}）。
-6. levelTags 請從以下標準標籤中選擇最符合的一或多個：${STANDARD_LEVEL_TAGS.join('、')}。
+6. 程度請同時填寫三欄：
+   - levelText：盡量「原汁原味保留」貼文原本寫的程度說法（例如「初上～中下（4-7級）」、「歡樂新手不爆殺」、「6-8級」），不要過度改寫。
+   - levelTags：依「台灣羽球推廣協會 1–18 級分級表」從以下標準階段選擇一或多個：新手（1-3級）、初階（4-5級）、初中階（6-7級/零打中下）、中階（8-9級）、中進階（10-12級/零打中上）、高階（13-18級）。只填階段名稱：${STANDARD_LEVEL_TAGS.join('、')}。
+   - levelGradeRange：若貼文有明寫級數或可推估，填 [最低級, 最高級]（1~18 整數陣列），否則填 null。
 7. 如果貼文標示已滿、額滿、徵滿、截止，設 isFull = true 且 spotsLeft = 0。
 
 請只輸出符合此結構的 JSON 陣列（不要任何 Markdown 說明文字）：
@@ -54,8 +57,9 @@ function buildPrompt(postsBatch, referenceDateIso) {
         "feeFemale": 180,
         "feeText": "費用摘要或 null",
         "shuttleBrand": "用球品牌或 null",
-        "levelTags": ["初上", "中下"],
-        "levelText": "程度原文摘要或 null",
+        "levelTags": ["初階", "初中階"],
+        "levelGradeRange": [4, 7],
+        "levelText": "貼文原本寫的程度文字或 null",
         "spotsLeft": 2,
         "isFull": false,
         "courtInfo": "場地數或人數上限或 null",
@@ -106,6 +110,12 @@ function normalizeGeminiSession(aiSession, ruleFallback, rawPost, idx, customVen
     ? aiSession.levelTags.filter((t) => STANDARD_LEVEL_TAGS.includes(t))
     : [];
   const levelTags = validLevelTags.length > 0 ? validLevelTags : (ruleFallback?.levelTags || []);
+  const aiGradeRange = Array.isArray(aiSession.levelGradeRange)
+    && aiSession.levelGradeRange.length === 2
+    && aiSession.levelGradeRange.every((n) => typeof n === 'number' && n >= 1 && n <= 18)
+    ? aiSession.levelGradeRange
+    : null;
+  const levelGradeRange = aiGradeRange || ruleFallback?.levelGradeRange || null;
 
   const lineId = aiSession.lineId || ruleFallback?.contact?.lineId || null;
   const lineUrl = aiSession.lineUrl
@@ -147,8 +157,9 @@ function normalizeGeminiSession(aiSession, ruleFallback, rawPost, idx, customVen
 
     shuttleBrand: aiSession.shuttleBrand || ruleFallback?.shuttleBrand || null,
     levelTags,
-    levelGradeRange: ruleFallback?.levelGradeRange || null,
-    levelText: aiSession.levelText || ruleFallback?.levelText || (levelTags.length ? levelTags.join(' / ') : null),
+    levelGradeRange,
+    levelGradeExplicit: Boolean(ruleFallback?.levelGradeExplicit),
+    levelText: aiSession.levelText || ruleFallback?.levelText || (levelTags.length ? levelTags.join('～') : null),
 
     spotsLeft,
     isFull,

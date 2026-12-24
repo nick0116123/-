@@ -26,6 +26,69 @@ const TIME_SLOT_LABELS = {
   evening: '晚場',
 };
 
+const LEVEL_TAG_LABELS = {
+  新手: '新手 (1–3級)',
+  初階: '初階 (4–5級)',
+  初中階: '初中階／中下 (6–7級)',
+  中階: '中階 (8–9級)',
+  中進階: '中進階／中上 (10–12級)',
+  高階: '高階 (13–18級)',
+};
+
+const LEGACY_TAG_MAP = {
+  歡樂新手: '新手',
+  初級: '初階',
+  初上: '初階',
+  中下: '初中階',
+  中級: '中階',
+  中上以上: '中進階',
+};
+
+const BADMINTON_LEVEL_GUIDE = [
+  {
+    grades: '1–3 級',
+    stage: '新手階',
+    alias: '歡樂 / 新手・球齡約 1 年內',
+    desc: '認識規則與雙打禮儀、發球穩定，定點高遠球可以來回。',
+  },
+  {
+    grades: '4–5 級',
+    stage: '初階',
+    alias: '零打初階 / 初上・球齡 1–3 年',
+    desc: '握拍正確、高遠球能打到中後場、會基本平推球與簡單腳步。',
+  },
+  {
+    grades: '6–7 級',
+    stage: '初中階',
+    alias: '零打中下・球齡 3–5 年（臨打最大宗）',
+    desc: '懂基本雙打輪轉、開始會殺球與切球，能穩定多拍對拉並具基本防守。',
+  },
+  {
+    grades: '8–9 級',
+    stage: '中階',
+    alias: '零打中階・球齡 5–10 年',
+    desc: '有基本戰略與打點、輪轉熟練，切殺長吊皆有七成以上穩定度與發力強度。',
+  },
+  {
+    grades: '10–12 級',
+    stage: '中進階',
+    alias: '零打中上・球齡 10 年以上',
+    desc: '輪轉活用、反拍能處理多數球路，高速走位並常有一擊得分能力。',
+  },
+  {
+    grades: '13–15 級',
+    stage: '高階',
+    alias: '校隊前段 / 體保 / 社會甲組',
+    desc: '各球路全面熟練、防守幾乎無死角、具高強度比賽經驗。',
+  },
+  {
+    grades: '16–18 級',
+    stage: '職業級',
+    alias: '甲組菁英 / 國家代表隊',
+    desc: '職業選手與國手水準（臨打寫到 17–18 級通常代表不設上限）。',
+  },
+];
+
 const appState = {
   view: 'browse', // 'browse' | 'mine'
   dataset: null,
@@ -48,6 +111,7 @@ const appState = {
 
 const els = {
   syncMeta: document.getElementById('syncMeta'),
+  openLevelGuideBtn: document.getElementById('openLevelGuideBtn'),
   refreshBtn: document.getElementById('refreshBtn'),
   viewTabs: document.querySelectorAll('.view-tab'),
   browseCountChip: document.getElementById('browseCountChip'),
@@ -71,6 +135,7 @@ const els = {
   filterBackdrop: document.getElementById('filterBackdrop'),
   filterDrawer: document.getElementById('filterDrawer'),
   closeFilterDrawerBtn: document.getElementById('closeFilterDrawerBtn'),
+  openLevelGuideFromFilterBtn: document.getElementById('openLevelGuideFromFilterBtn'),
   districtChips: document.getElementById('districtChips'),
   clearDistrictsBtn: document.getElementById('clearDistrictsBtn'),
   timeSlotChips: document.getElementById('timeSlotChips'),
@@ -84,6 +149,12 @@ const els = {
   detailDrawer: document.getElementById('detailDrawer'),
   closeDetailDrawerBtn: document.getElementById('closeDetailDrawerBtn'),
   detailBody: document.getElementById('detailBody'),
+
+  // Level Guide Drawer
+  levelGuideBackdrop: document.getElementById('levelGuideBackdrop'),
+  levelGuideDrawer: document.getElementById('levelGuideDrawer'),
+  closeLevelGuideBtn: document.getElementById('closeLevelGuideBtn'),
+  levelGuideBody: document.getElementById('levelGuideBody'),
 
   toast: document.getElementById('toast'),
 };
@@ -179,8 +250,8 @@ function getFilteredSessions() {
     if (f.timeSlots.length > 0 && !f.timeSlots.includes(s.timeSlot)) return false;
 
     if (f.levels.length > 0) {
-      const tags = s.levelTags || [];
-      if (!tags.some((t) => f.levels.includes(t))) return false;
+      const normalizedTags = (s.levelTags || []).map((t) => LEGACY_TAG_MAP[t] || t);
+      if (!normalizedTags.some((t) => f.levels.includes(t))) return false;
     }
 
     if (f.maxFee !== '' && f.maxFee !== null) {
@@ -259,7 +330,7 @@ function renderActiveFilterSummary() {
 
   f.districts.forEach((d) => chips.push({ type: 'district', value: d, label: d }));
   f.timeSlots.forEach((t) => chips.push({ type: 'timeSlot', value: t, label: TIME_SLOT_LABELS[t] || t }));
-  f.levels.forEach((l) => chips.push({ type: 'level', value: l, label: l }));
+  f.levels.forEach((l) => chips.push({ type: 'level', value: l, label: LEVEL_TAG_LABELS[l] || l }));
   if (f.maxFee !== '') chips.push({ type: 'maxFee', value: f.maxFee, label: `$${f.maxFee}以下` });
 
   const count = chips.length;
@@ -286,6 +357,12 @@ function renderActiveFilterSummary() {
     .join('');
 }
 
+function formatOriginalLevel(levelText) {
+  const trimmed = String(levelText || '').trim();
+  if (!trimmed) return '';
+  return trimmed.length > 26 ? `${trimmed.slice(0, 25)}…` : trimmed;
+}
+
 function renderSessionCardHtml(s) {
   const isFav = appState.favorites.has(s.sessionId);
   const isReg = appState.registered.has(s.sessionId);
@@ -306,7 +383,26 @@ function renderSessionCardHtml(s) {
 
   const metaPills = [];
   if (s.feeText) metaPills.push(`<span class="meta-pill fee">${escapeHtml(s.feeText)}</span>`);
-  if (s.levelTags?.length) metaPills.push(`<span class="meta-pill">${escapeHtml(s.levelTags.join('・'))}</span>`);
+
+  // 程度優先原汁原味保留貼文原本寫法
+  const origLevel = formatOriginalLevel(s.levelText);
+  if (origLevel) {
+    metaPills.push(`<span class="meta-pill level-orig">${escapeHtml(origLevel)}</span>`);
+  } else if (s.levelTags?.length) {
+    metaPills.push(`<span class="meta-pill level-orig">${escapeHtml(s.levelTags.join('～'))}</span>`);
+  }
+
+  // 若有台灣羽球推廣協會 1-18 級參考區間，顯示可點擊對照的徽章
+  if (Array.isArray(s.levelGradeRange) && s.levelGradeRange.length === 2) {
+    const [g1, g2] = s.levelGradeRange;
+    const rangeLabel = g1 === g2 ? `${g1}級` : `${g1}–${g2}級`;
+    const alreadyMentionsGrade = /級|lv/i.test(origLevel);
+    const pillLabel = alreadyMentionsGrade ? '📊 1–18級表' : `參考 ${rangeLabel}`;
+    metaPills.push(
+      `<button type="button" class="meta-pill grade-ref" data-open-level-guide="1" title="查看台灣羽球推廣協會 1–18 級分級表">${escapeHtml(pillLabel)}</button>`,
+    );
+  }
+
   if (s.shuttleBrand) metaPills.push(`<span class="meta-pill">🏸 ${escapeHtml(s.shuttleBrand)}</span>`);
 
   const lineBtnHtml = hasLine
@@ -547,6 +643,38 @@ function closeDetailDrawer() {
   document.body.style.overflow = '';
 }
 
+function openLevelGuideDrawer() {
+  els.levelGuideBody.innerHTML = `
+    <p class="level-guide-intro">
+      參考<strong>台灣羽球推廣協會 1–18 級（7 階段）分級制度</strong>整理。本工具卡片會優先保留原貼文寫法，方便對照各球團標準。
+    </p>
+    <div class="level-guide-list">
+      ${BADMINTON_LEVEL_GUIDE.map(
+        (row) => `
+        <div class="level-guide-row">
+          <div class="level-guide-top">
+            <span class="level-guide-badge">${escapeHtml(row.grades)}｜${escapeHtml(row.stage)}</span>
+            <span class="level-guide-alias">${escapeHtml(row.alias)}</span>
+          </div>
+          <p class="level-guide-desc">${escapeHtml(row.desc)}</p>
+        </div>`,
+      ).join('')}
+    </div>
+    <div class="level-guide-tip">
+      💡 <strong>報隊小技巧</strong>：各球團對文字描述（如「中下」「中階」）標準略有浮動，建議寧低勿高，也可直接告知團主球齡與會的球路讓主揪幫忙判斷。
+    </div>
+  `;
+  els.levelGuideBackdrop.classList.remove('hidden');
+  els.levelGuideDrawer.classList.remove('hidden');
+  document.body.style.overflow = 'hidden';
+}
+
+function closeLevelGuideDrawer() {
+  els.levelGuideBackdrop.classList.add('hidden');
+  els.levelGuideDrawer.classList.add('hidden');
+  document.body.style.overflow = '';
+}
+
 function resetAllFilters() {
   appState.filters = {
     datePreset: 'all',
@@ -592,6 +720,12 @@ async function fetchDataset(bustCache = false) {
 }
 
 async function handleCardInteractions(e) {
+  const levelGuideBtn = e.target.closest('[data-open-level-guide]');
+  if (levelGuideBtn) {
+    openLevelGuideDrawer();
+    return;
+  }
+
   const favBtn = e.target.closest('[data-toggle-fav]');
   if (favBtn) {
     const id = favBtn.dataset.toggleFav;
@@ -795,6 +929,14 @@ els.maxFeeChips.addEventListener('click', (e) => {
 
 els.closeDetailDrawerBtn.addEventListener('click', closeDetailDrawer);
 els.detailBackdrop.addEventListener('click', closeDetailDrawer);
+
+els.openLevelGuideBtn.addEventListener('click', openLevelGuideDrawer);
+els.openLevelGuideFromFilterBtn.addEventListener('click', () => {
+  closeFilterDrawer();
+  openLevelGuideDrawer();
+});
+els.closeLevelGuideBtn.addEventListener('click', closeLevelGuideDrawer);
+els.levelGuideBackdrop.addEventListener('click', closeLevelGuideDrawer);
 
 els.browseView.addEventListener('click', handleCardInteractions);
 els.mineView.addEventListener('click', handleCardInteractions);

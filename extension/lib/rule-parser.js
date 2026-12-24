@@ -425,33 +425,74 @@ export function extractFee(text) {
 }
 
 /**
- * 將羽球 1~18 級數區間映射到標準化 6 大程度標籤。
+ * 依台灣羽球推廣協會 1~18 級標準分級表，將級數區間映射到 6 大篩選階段：
+ * 1-3 新手｜4-5 初階｜6-7 初中階(中下)｜8-9 中階｜10-12 中進階(中上)｜13-18 高階
  */
 function mapGradeRangeToTags(minGrade, maxGrade) {
   const tags = new Set();
   for (let g = minGrade; g <= maxGrade; g += 1) {
-    if (g <= 2) tags.add('歡樂新手');
-    else if (g <= 4) tags.add('初級');
-    else if (g <= 5) tags.add('初上');
-    else if (g <= 7) tags.add('中下');
-    else if (g <= 9) tags.add('中級');
-    else tags.add('中上以上');
+    if (g <= 3) tags.add('新手');
+    else if (g <= 5) tags.add('初階');
+    else if (g <= 7) tags.add('初中階');
+    else if (g <= 9) tags.add('中階');
+    else if (g <= 12) tags.add('中進階');
+    else tags.add('高階');
   }
   return Array.from(tags);
 }
 
 /**
- * 解析程度分級（文字標籤 + 1-18 級數）。
+ * 由標準階段標籤推估協會分級表參考區間（當貼文未明寫數字級數時供參考用）。
+ */
+function inferGradeRangeFromTags(tags) {
+  const bounds = {
+    新手: [1, 3],
+    初階: [4, 5],
+    初中階: [6, 7],
+    中階: [8, 9],
+    中進階: [10, 12],
+    高階: [13, 18],
+  };
+  let min = 99;
+  let max = 0;
+  for (const t of tags) {
+    if (!bounds[t]) continue;
+    min = Math.min(min, bounds[t][0]);
+    max = Math.max(max, bounds[t][1]);
+  }
+  return min <= max ? [min, max] : null;
+}
+
+/**
+ * 解析程度分級：
+ * 1. 優先原汁原味保留貼文原本撰寫的程度描述（levelText）。
+ * 2. 依台灣羽球推廣協會 1–18 級分級表建立標準階段（levelTags）與級數區間（levelGradeRange）。
  */
 export function extractLevel(text) {
   const tags = new Set();
   let levelGradeRange = null;
+  let levelGradeExplicit = false;
 
-  // 擷取「程度：...」原始說明行
-  const labelMatch = text.match(/(?:程度|分級|強度|等級)\s*[:：]?\s*([^\n]{2,40})/);
-  const levelLine = labelMatch ? labelMatch[1].trim() : '';
+  // 1. 優先擷取貼文明確標示的「程度：...」原始文字（原汁原味保留）
+  const labelMatch = text.match(/(?:程度|分級|強度|等級|球技)\s*[:：]?\s*([^\n]{2,48})/);
+  let originalLevelText = labelMatch
+    ? labelMatch[1]
+        .replace(/^[【\[\(（\s]+/, '')
+        .replace(/[，,。；;]\s*(?:缺|徵|剩|報名|費用|用球|地點).*$/, '')
+        .trim()
+    : '';
 
-  // 1. 台灣羽球推廣分級 1-18 級（如 4-7級、Lv.3~6、5~8級）
+  // 2. 若無「程度：」標籤，嘗試抓取文內自然出現的程度片語（例如「4-7級」、「新手到初階」、「歡樂新手不爆殺」、「中下～中階」）
+  if (!originalLevelText) {
+    const inlinePhrase = text.match(
+      /(?:Lv\.?\s*\d{1,2}\s*[-~到至]\s*\d{1,2}\s*級?|\d{1,2}\s*[-~到至]\s*\d{1,2}\s*級(?:[（(][^）)\n]{1,18}[）)])?|(?:歡樂新手|新手友善|零基礎|新手|初學|初階|初級|初上|初中階|中下|中階|中級|中進階|中上|高階|強)(?:\s*[-~到至/、]\s*(?:新手|初學|初階|初級|初上|初中階|中下|中階|中級|中進階|中上|高階|強|以上|以下|皆可|友善|不爆殺))+(?:[（(][^）)\n]{1,16}[）)])?|(?:歡迎新手|新手友善|歡樂場|不限程度|皆可))/,
+    );
+    if (inlinePhrase) {
+      originalLevelText = inlinePhrase[0].trim();
+    }
+  }
+
+  // 3. 解析台灣羽球推廣協會 1-18 級數字（如 4-7級、Lv.3~6、6~8級、8級以上）
   const gradeMatch = text.match(/(?:Lv\.?|等級|程度)?\s*(\d{1,2})\s*[-~到至]\s*(\d{1,2})\s*級/i)
     || text.match(/(?:Lv\.?)\s*(\d{1,2})\s*[-~]\s*(\d{1,2})/i);
   if (gradeMatch) {
@@ -459,32 +500,34 @@ export function extractLevel(text) {
     const g2 = Number(gradeMatch[2]);
     if (g1 >= 1 && g2 <= 18 && g1 <= g2) {
       levelGradeRange = [g1, g2];
+      levelGradeExplicit = true;
       for (const t of mapGradeRangeToTags(g1, g2)) tags.add(t);
     }
   } else {
-    const singleGrade = text.match(/(?:程度|等級|Lv\.?)\s*(\d{1,2})\s*級(?:以上|以下)?/i);
+    const singleGrade = text.match(/(?:程度|等級|Lv\.?)?\s*(\d{1,2})\s*級(以上|以下)?/i);
     if (singleGrade) {
       const g = Number(singleGrade[1]);
       if (g >= 1 && g <= 18) {
-        const hi = /以上/.test(singleGrade[0]) ? Math.min(18, g + 3) : g;
-        const lo = /以下/.test(singleGrade[0]) ? Math.max(1, g - 2) : g;
+        const hi = singleGrade[2] === '以上' ? Math.min(18, g + 3) : g;
+        const lo = singleGrade[2] === '以下' ? Math.max(1, g - 2) : g;
         levelGradeRange = [lo, hi];
+        levelGradeExplicit = true;
         for (const t of mapGradeRangeToTags(lo, hi)) tags.add(t);
       }
     }
   }
 
-  // 2. 文字程度關鍵字
-  const searchArea = levelLine || text;
-  if (/不限程度|皆可|歡迎新手|新手友善|歡樂|零基礎|新手/.test(searchArea)) tags.add('歡樂新手');
-  if (/初級|初階|初學|系隊初|初等/.test(searchArea)) tags.add('初級');
-  if (/初上|初進階/.test(searchArea)) tags.add('初上');
-  if (/中下/.test(searchArea)) tags.add('中下');
-  if (/中級|中階|中等|(?:^|[、/~\-\s])中(?:$|[、/~\-\s以上下])/.test(searchArea)) tags.add('中級');
-  if (/中上|高階|進階|強|校隊|甲組|乙組/.test(searchArea)) tags.add('中上以上');
+  // 4. 文字程度關鍵字對應至協會 6 階段（新手 / 初階 / 初中階 / 中階 / 中進階 / 高階）
+  const searchArea = originalLevelText || text;
+  if (/不限程度|皆可|歡迎新手|新手友善|歡樂|零基礎|新手/.test(searchArea)) tags.add('新手');
+  if (/初級|初階|初學|系隊初|初等|初上|初進階/.test(searchArea)) tags.add('初階');
+  if (/初中階|中下/.test(searchArea)) tags.add('初中階');
+  if (/中級|中階|中等|(?:^|[、/~\-\s到至])中(?:$|[、/~\-\s以上下])/.test(searchArea)) tags.add('中階');
+  if (/中進階|中上|進階/.test(searchArea)) tags.add('中進階');
+  if (/高階|強場|強度場|校隊|甲組|乙組|體保/.test(searchArea)) tags.add('高階');
 
-  // 若有寫「初～中下」或「新手～中級」，補齊中間區段
-  const ordered = ['歡樂新手', '初級', '初上', '中下', '中級', '中上以上'];
+  // 若寫「初階～中階」或「中下～中上」，自動補齊中間連續階段
+  const ordered = ['新手', '初階', '初中階', '中階', '中進階', '高階'];
   const indices = ordered.map((t, i) => (tags.has(t) ? i : -1)).filter((i) => i >= 0);
   if (indices.length >= 2 && /[-~到至]/.test(searchArea)) {
     const minIdx = Math.min(...indices);
@@ -494,13 +537,24 @@ export function extractLevel(text) {
     }
   }
 
+  // 若只寫「中級以上」或「初上以上」，往上補一個常見區段
+  if (/以上/.test(searchArea) && indices.length === 1) {
+    const idx = indices[0];
+    if (idx + 1 < ordered.length) tags.add(ordered[idx + 1]);
+  }
+
   const levelTags = ordered.filter((t) => tags.has(t));
-  const levelText = levelLine
-    || (levelTags.length > 0 ? levelTags.join(' / ') : null);
+  if (!levelGradeRange && levelTags.length > 0) {
+    levelGradeRange = inferGradeRangeFromTags(levelTags);
+  }
+
+  const levelText = originalLevelText
+    || (levelTags.length > 0 ? levelTags.join('～') : null);
 
   return {
     levelTags,
     levelGradeRange,
+    levelGradeExplicit,
     levelText,
   };
 }
@@ -723,6 +777,7 @@ export function parseRawPost(rawPost, options = {}) {
 
     const levelTags = segLevel.levelTags.length > 0 ? segLevel.levelTags : sharedLevel.levelTags;
     const levelGradeRange = segLevel.levelGradeRange || sharedLevel.levelGradeRange;
+    const levelGradeExplicit = segLevel.levelText ? segLevel.levelGradeExplicit : sharedLevel.levelGradeExplicit;
     const levelText = segLevel.levelText || sharedLevel.levelText;
 
     const isFull = isMulti ? segAvail.isFull : sharedAvailability.isFull;
@@ -761,6 +816,7 @@ export function parseRawPost(rawPost, options = {}) {
       shuttleBrand: sharedShuttle,
       levelTags,
       levelGradeRange,
+      levelGradeExplicit: Boolean(levelGradeExplicit),
       levelText,
 
       spotsLeft,

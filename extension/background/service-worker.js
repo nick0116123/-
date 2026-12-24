@@ -1,15 +1,18 @@
 /**
- * Chrome 擴充功能背景 Service Worker
+ * Chrome 擴充功能背景 Service Worker (v1.1.0)
  *
  * 負責：
  * 1. 讀取與寫入 GitHub Repo 中的 docs/data/games.json（使用 Fine-grained PAT）。
  * 2. 執行雙軌解析引擎（內建規則引擎 + 選配免費 Gemini API）。
  * 3. 提供預覽摘要計算與正式推送同步（含 409 SHA 衝突自動重試一次）。
+ * 4. 背景定時自動同步（chrome.alarms）：自動於背景開啟非啟用 FB 社團分頁 -> 抓取 -> 解析 -> 推送 -> 自動關閉分頁。
  */
 
 import { enhanceWithGemini } from '../lib/gemini-parser.js';
 import { parseRawPost } from '../lib/rule-parser.js';
 import { createEmptyDataset, mergeAndPruneDataset } from '../lib/schema.js';
+
+const AUTO_SYNC_ALARM_NAME = 'tainan_badminton_auto_sync';
 
 const DEFAULT_SETTINGS = {
   repo: 'nick0116123/-',
@@ -21,11 +24,25 @@ const DEFAULT_SETTINGS = {
   maxPosts: 40,
   stopOnKnown: true,
   customVenuesText: '',
+  autoSyncEnabled: false,
+  autoSyncIntervalMin: 120,
+  autoSyncGroupUrlsText: '',
 };
+
+let autoSyncRunning = false;
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 async function getSettings() {
   const stored = await chrome.storage.local.get('settings');
   return { ...DEFAULT_SETTINGS, ...(stored.settings || {}) };
+}
+
+function parseGroupUrls(text) {
+  return String(text || '')
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => /^https:\/\/(?:www|m)\.facebook\.com\/groups\/[^/\s]+/i.test(line));
 }
 
 function parseCustomVenues(text) {
@@ -46,9 +63,6 @@ function parseCustomVenues(text) {
     .filter(Boolean);
 }
 
-/**
- * UTF-8 安全 Base64 編解碼（支援中文字與 Emoji）
- */
 function utf8ToBase64(str) {
   const bytes = new TextEncoder().encode(str);
   let binary = '';
@@ -78,9 +92,6 @@ function githubHeaders(token) {
   return headers;
 }
 
-/**
- * 從 GitHub 讀取目前的 games.json 與其檔案 SHA。
- */
 async function fetchExistingDataset(settings) {
   const { repo, branch, dataPath, githubToken } = settings;
   if (!repo || !repo.includes('/')) {
@@ -104,9 +115,6 @@ async function fetchExistingDataset(settings) {
   return { dataset, sha: json.sha || null, remoteExists: true };
 }
 
-/**
- * 測試 GitHub Repo 與 Token 連線權限。
- */
 async function testGitHubConnection(overrideSettings) {
   const settings = { ...(await getSettings()), ...(overrideSettings || {}) };
   if (!settings.repo || !settings.repo.includes('/')) {
@@ -134,24 +142,10 @@ async function testGitHubConnection(overrideSettings) {
 }
 
 /**
- * 執行雙軌解析並產生預覽結果（不寫入 GitHub）。
+ * 雙軌解析貼文（規則引擎 + 選配 Gemini API）
  */
-async function parsePostsForPreview({ posts, groupMeta }) {
-  const settings = await getSettings();
+async function parsePostsWithSettings(posts, settings, existingDataset) {
   const customVenues = parseCustomVenues(settings.customVenuesText);
-
-  let existingDataset = createEmptyDataset();
-  let remoteWarning = null;
-  try {
-    if (settings.repo) {
-      const fetched = await fetchExistingDataset(settings);
-      existingDataset = fetched.dataset;
-    }
-  } catch (err) {
-    remoteWarning = err.message;
-  }
-
-  // 建立既有 postId -> textHash 對照，避免未變動貼文重複消耗 Gemini 額度
   const existingHashByPostId = new Map();
   for (const s of existingDataset.sessions || []) {
     if (s.postId && s.textHash) existingHashByPostId.set(s.postId, s.textHash);
@@ -162,7 +156,6 @@ async function parsePostsForPreview({ posts, groupMeta }) {
     ruleResult: parseRawPost(rawPost, { customVenues }),
   }));
 
-  // 篩選需要送 Gemini 的貼文
   let geminiErrors = [];
   let enhancedMap = new Map();
 
@@ -207,11 +200,33 @@ async function parsePostsForPreview({ posts, groupMeta }) {
     }
   }
 
+  return { parsedSessions, skippedPosts, geminiErrors };
+}
+
+async function parsePostsForPreview({ posts, groupMeta }) {
+  const settings = await getSettings();
+
+  let existingDataset = createEmptyDataset();
+  let remoteWarning = null;
+  try {
+    if (settings.repo) {
+      const fetched = await fetchExistingDataset(settings);
+      existingDataset = fetched.dataset;
+    }
+  } catch (err) {
+    remoteWarning = err.message;
+  }
+
+  const { parsedSessions, skippedPosts, geminiErrors } = await parsePostsWithSettings(
+    posts,
+    settings,
+    existingDataset,
+  );
+
   const mergedPreview = mergeAndPruneDataset(existingDataset, parsedSessions, {
     source: groupMeta,
   });
 
-  // 暫存預覽狀態供 Popup 切換分頁或關閉重開後保留
   const previewState = {
     createdAt: new Date().toISOString(),
     groupMeta,
@@ -226,10 +241,7 @@ async function parsePostsForPreview({ posts, groupMeta }) {
   return { ok: true, preview: previewState };
 }
 
-/**
- * 將使用者在預覽畫面勾選確認的場次合併並推送至 GitHub Repo。
- */
-async function pushSessionsToGitHub({ confirmedSessions, groupMeta }) {
+async function pushSessionsToGitHub({ confirmedSessions, groupMeta, sourcesList }) {
   const settings = await getSettings();
   if (!settings.githubToken) {
     throw new Error('尚未設定 GitHub Token，請先至「設定」分頁填入。');
@@ -240,11 +252,27 @@ async function pushSessionsToGitHub({ confirmedSessions, groupMeta }) {
 
   const attemptPush = async () => {
     const { dataset: existingDataset, sha } = await fetchExistingDataset(settings);
+    let workingDataset = existingDataset;
+    const sourcesToApply = Array.isArray(sourcesList) && sourcesList.length > 0
+      ? sourcesList
+      : (groupMeta ? [groupMeta] : []);
+
     const { dataset: nextDataset, summary } = mergeAndPruneDataset(
-      existingDataset,
+      workingDataset,
       confirmedSessions,
-      { source: groupMeta },
+      { source: sourcesToApply[0] || null },
     );
+
+    // 若一次同步多個社團，將其餘來源一併寫入 sources
+    for (const extraSource of sourcesToApply.slice(1)) {
+      if (!extraSource?.groupId) continue;
+      if (!nextDataset.sources.some((s) => s.groupId === extraSource.groupId)) {
+        nextDataset.sources.push({
+          ...extraSource,
+          lastSyncedAt: nextDataset.updatedAt,
+        });
+      }
+    }
 
     const contentStr = `${JSON.stringify(nextDataset, null, 2)}\n`;
     const body = {
@@ -268,7 +296,6 @@ async function pushSessionsToGitHub({ confirmedSessions, groupMeta }) {
   };
 
   let result = await attemptPush();
-  // 若遇 409 SHA 衝突，自動重新拉取最新檔案重試一次
   if (result.res.status === 409) {
     result = await attemptPush();
   }
@@ -281,7 +308,6 @@ async function pushSessionsToGitHub({ confirmedSessions, groupMeta }) {
   const [owner, repoName] = settings.repo.split('/');
   const pagesUrl = `https://${owner}.github.io/${repoName}/`;
 
-  // 記住本次已同步的 textHash 供下次提早停止捲動
   const knownHashes = Array.from(
     new Set(confirmedSessions.map((s) => s.textHash).filter(Boolean)),
   ).slice(0, 200);
@@ -296,6 +322,202 @@ async function pushSessionsToGitHub({ confirmedSessions, groupMeta }) {
     pagesUrl,
   };
 }
+
+/**
+ * 等待背景分頁載入完成（最多等待 timeoutMs）。
+ */
+function waitForTabComplete(tabId, timeoutMs = 25000) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      chrome.tabs.onUpdated.removeListener(onUpdated);
+      resolve();
+    };
+
+    const onUpdated = (updatedTabId, changeInfo) => {
+      if (updatedTabId === tabId && changeInfo.status === 'complete') {
+        finish();
+      }
+    };
+
+    const timer = setTimeout(finish, timeoutMs);
+    chrome.tabs.onUpdated.addListener(onUpdated);
+
+    chrome.tabs.get(tabId).then((tab) => {
+      if (tab?.status === 'complete') finish();
+    }).catch(finish);
+  });
+}
+
+/**
+ * 開啟單一 FB 社團的非啟用背景分頁，抓取完畢後自動關閉分頁。
+ */
+async function scrapeGroupInBackgroundTab(groupUrl, options) {
+  const tab = await chrome.tabs.create({ url: groupUrl, active: false });
+  try {
+    await waitForTabComplete(tab.id, 25000);
+    // 給 Facebook Comet 前端一點時間渲染初始社團貼文流
+    await sleep(3500);
+
+    try {
+      await chrome.tabs.sendMessage(tab.id, { type: 'PING_SCRAPER' });
+    } catch {
+      await chrome.scripting.executeScript({
+        target: { tabId: tab.id },
+        files: ['content/fb-scraper.js'],
+      });
+      await sleep(500);
+    }
+
+    const scrapeRes = await chrome.tabs.sendMessage(tab.id, {
+      type: 'START_SCRAPE',
+      options,
+    });
+    return scrapeRes;
+  } finally {
+    try {
+      await chrome.tabs.remove(tab.id);
+    } catch {
+      // 分頁若已被使用者手動關閉則忽略
+    }
+  }
+}
+
+/**
+ * 執行一次完整背景自動同步（不需手動開 FB 網頁）。
+ */
+async function runBackgroundAutoSync(trigger = 'alarm') {
+  if (autoSyncRunning) {
+    return { ok: false, error: '背景同步已在執行中，請稍候片刻。' };
+  }
+
+  const settings = await getSettings();
+  const groupUrls = parseGroupUrls(settings.autoSyncGroupUrlsText);
+  if (groupUrls.length === 0) {
+    const err = '尚未設定自動同步的 FB 社團網址（請至「3. 設定」填入）。';
+    await chrome.storage.local.set({
+      lastAutoSyncStatus: { at: new Date().toISOString(), ok: false, trigger, message: err },
+    });
+    return { ok: false, error: err };
+  }
+  if (!settings.githubToken) {
+    const err = '尚未設定 GitHub Token，無法執行背景自動推送。';
+    await chrome.storage.local.set({
+      lastAutoSyncStatus: { at: new Date().toISOString(), ok: false, trigger, message: err },
+    });
+    return { ok: false, error: err };
+  }
+
+  autoSyncRunning = true;
+  try {
+    await chrome.action.setBadgeBackgroundColor({ color: '#0f766e' });
+    await chrome.action.setBadgeText({ text: '...' });
+
+    const { knownHashes = [] } = await chrome.storage.local.get('knownHashes');
+    const { dataset: existingDataset } = await fetchExistingDataset(settings);
+
+    const allPosts = [];
+    const collectedSources = [];
+
+    for (const url of groupUrls) {
+      const res = await scrapeGroupInBackgroundTab(url, {
+        maxPosts: settings.maxPosts || 40,
+        stopOnKnown: settings.stopOnKnown !== false,
+        knownHashes,
+      });
+      if (res?.ok && Array.isArray(res.posts) && res.posts.length > 0) {
+        allPosts.push(...res.posts);
+        if (res.groupMeta) collectedSources.push(res.groupMeta);
+      }
+    }
+
+    if (allPosts.length === 0) {
+      const msg = '背景掃描未擷取到貼文（請確認 Chrome 目前有登入 Facebook）。';
+      await chrome.storage.local.set({
+        lastAutoSyncStatus: { at: new Date().toISOString(), ok: false, trigger, message: msg },
+      });
+      await chrome.action.setBadgeBackgroundColor({ color: '#d97706' });
+      await chrome.action.setBadgeText({ text: '0' });
+      return { ok: false, error: msg };
+    }
+
+    const { parsedSessions } = await parsePostsWithSettings(allPosts, settings, existingDataset);
+    if (parsedSessions.length === 0) {
+      const msg = `背景掃描了 ${allPosts.length} 篇貼文，但皆非羽球臨打貼文。`;
+      await chrome.storage.local.set({
+        lastAutoSyncStatus: { at: new Date().toISOString(), ok: true, trigger, message: msg },
+      });
+      await chrome.action.setBadgeText({ text: '' });
+      return { ok: true, message: msg };
+    }
+
+    const pushRes = await pushSessionsToGitHub({
+      confirmedSessions: parsedSessions,
+      groupMeta: collectedSources[0] || null,
+      sourcesList: collectedSources,
+    });
+
+    const s = pushRes.summary;
+    const okMsg = `背景同步成功！新增 ${s.addedCount} 場、更新 ${s.updatedCount} 場（線上共 ${s.totalSessions} 場）`;
+    await chrome.storage.local.set({
+      lastAutoSyncStatus: {
+        at: new Date().toISOString(),
+        ok: true,
+        trigger,
+        message: okMsg,
+        summary: s,
+      },
+    });
+    await chrome.action.setBadgeBackgroundColor({ color: '#15803d' });
+    await chrome.action.setBadgeText({ text: 'OK' });
+    setTimeout(() => chrome.action.setBadgeText({ text: '' }).catch(() => {}), 8000);
+
+    return { ok: true, message: okMsg, summary: s, pagesUrl: pushRes.pagesUrl };
+  } catch (err) {
+    const errMsg = err.message || '背景同步發生錯誤';
+    await chrome.storage.local.set({
+      lastAutoSyncStatus: { at: new Date().toISOString(), ok: false, trigger, message: errMsg },
+    });
+    await chrome.action.setBadgeBackgroundColor({ color: '#c53030' });
+    await chrome.action.setBadgeText({ text: '!' });
+    return { ok: false, error: errMsg };
+  } finally {
+    autoSyncRunning = false;
+  }
+}
+
+/**
+ * 依設定啟用或停用背景定時鬧鐘。
+ */
+async function syncAlarmSchedule(settingsOverride) {
+  const settings = settingsOverride || (await getSettings());
+  await chrome.alarms.clear(AUTO_SYNC_ALARM_NAME);
+  const groupUrls = parseGroupUrls(settings.autoSyncGroupUrlsText);
+  if (settings.autoSyncEnabled && groupUrls.length > 0 && settings.githubToken) {
+    const periodInMinutes = Math.max(30, Number(settings.autoSyncIntervalMin) || 120);
+    await chrome.alarms.create(AUTO_SYNC_ALARM_NAME, {
+      delayInMinutes: periodInMinutes,
+      periodInMinutes,
+    });
+  }
+}
+
+chrome.runtime.onInstalled.addListener(() => {
+  syncAlarmSchedule().catch(() => {});
+});
+
+chrome.runtime.onStartup.addListener(() => {
+  syncAlarmSchedule().catch(() => {});
+});
+
+chrome.alarms.onAlarm.addListener((alarm) => {
+  if (alarm.name === AUTO_SYNC_ALARM_NAME) {
+    runBackgroundAutoSync('alarm').catch(() => {});
+  }
+});
 
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   if (!message || !message.type) return false;
@@ -313,7 +535,10 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         const merged = { ...curr, ...(message.settings || {}) };
         return chrome.storage.local.set({ settings: merged }).then(() => merged);
       })
-      .then((settings) => sendResponse({ ok: true, settings }))
+      .then(async (settings) => {
+        await syncAlarmSchedule(settings);
+        sendResponse({ ok: true, settings });
+      })
       .catch((err) => sendResponse({ ok: false, error: err.message }));
     return true;
   }
@@ -334,6 +559,13 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
 
   if (message.type === 'PUSH_SESSIONS') {
     pushSessionsToGitHub(message)
+      .then((res) => sendResponse(res))
+      .catch((err) => sendResponse({ ok: false, error: err.message }));
+    return true;
+  }
+
+  if (message.type === 'RUN_AUTO_SYNC_NOW') {
+    runBackgroundAutoSync('manual_bg')
       .then((res) => sendResponse(res))
       .catch((err) => sendResponse({ ok: false, error: err.message }));
     return true;
